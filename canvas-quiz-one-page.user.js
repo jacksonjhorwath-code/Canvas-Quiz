@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Canvas Quiz: All Questions on One Page
 // @namespace    https://github.com/jacksonjhorwath-code/Canvas-Quiz
-// @version      1.1.0
+// @version      1.1.1
 // @description  Shows every question of a Canvas (Classic Quizzes) quiz on one page, with a jump bar, flags and autosave. On locked quizzes, shows earlier questions read-only.
 // @author       Jackson Horwath
 // @match        https://canvas.umn.edu/courses/*/quizzes/*
@@ -740,10 +740,19 @@
           el('div', { class: 'cq1p-body', html: item.html }),
         ]));
       });
-      const box = el('details', { class: 'cq1p-earlier', open: true }, [
+      // Remember whether you closed this section, so it stays closed on the next question.
+      const box = el('details', { class: 'cq1p-earlier', open: !data.collapsed }, [
         el('summary', { text: `Earlier questions (${earlier.length})` }),
         list,
       ]);
+      box.addEventListener('toggle', () => {
+        const latest = readSeen();
+        const d = latest && String(latest.attempt) === String(attempt) ? latest : data;
+        d.collapsed = !box.open;
+        d.updated = Date.now();
+        store.set(SEEN_KEY, JSON.stringify(d));
+        data = d;
+      });
       bar.after(box);
     }
 
