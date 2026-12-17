@@ -10,9 +10,14 @@ A Tampermonkey script for Canvas quizzes that show one question at a time. It pu
 - Lets you flag questions and submit the quiz from the top bar.
 - Lets you switch back with **Back to Canvas view**. The script remembers your choice for each quiz.
 
+## Quizzes that lock questions after you answer them
+
+You still answer one question at a time in Canvas's normal view, and you still can't change earlier answers. The script only adds an **Earlier questions** section above the current question. It shows read-only copies of the questions you've already answered, with your answer highlighted.
+
+Canvas won't send a question back once it's locked, so the script saves a copy of each question while it's on your screen. The copies stay in this browser on your computer and are never sent anywhere. They're deleted when you submit the quiz, or after 7 days if the quiz never gets submitted. If you switch browsers or computers partway through a quiz, the questions before the switch won't show up.
+
 ## What it doesn't do
 
-- **Quizzes that lock questions after you answer them.** That's your instructor's setting, so the script stays off on those quizzes.
 - **New Quizzes.** These run inside a separate app, so the script only works on Classic Quizzes. If a quiz address looks like `.../courses/123/quizzes/456/take`, it's a Classic Quiz.
 - **File-upload questions.** Each one links back to Canvas's own page so you can answer it there.
 - **Essay formatting.** Essays get a plain text box. For bold text, lists or images, switch back to Canvas's view.

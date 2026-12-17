@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         Canvas Quiz: All Questions on One Page
 // @namespace    https://github.com/jacksonjhorwath-code/Canvas-Quiz
-// @version      1.0.0
-// @description  Shows every question of a Canvas (Classic Quizzes) quiz on one page, with a jump bar, flags and autosave.
+// @version      1.1.0
+// @description  Shows every question of a Canvas (Classic Quizzes) quiz on one page, with a jump bar, flags and autosave. On locked quizzes, shows earlier questions read-only.
 // @author       Jackson Horwath
-// @match        https://canvas.umn.edu/courses/*/quizzes/*/take*
-// @match        https://*.instructure.com/courses/*/quizzes/*/take*
+// @match        https://canvas.umn.edu/courses/*/quizzes/*
+// @match        https://*.instructure.com/courses/*/quizzes/*
 // @grant        none
 // @run-at       document-end
 // @updateURL    https://raw.githubusercontent.com/jacksonjhorwath-code/Canvas-Quiz/main/canvas-quiz-one-page.user.js
@@ -17,9 +17,12 @@
  * - Canvas has an official API that a student can use to read the questions
  *   of a quiz they're taking and to save answers to it. This script uses that
  *   API to draw every question on one page, and saves each answer as you go.
- * - It does nothing on quizzes that lock each question after you answer it
- *   ("Lock questions after answering"). That's the instructor's rule, so the
- *   script leaves those quizzes alone.
+ * - On quizzes that lock each question after you answer it ("Lock questions
+ *   after answering"), you still can't change earlier answers. Canvas won't
+ *   send locked questions back, so the script keeps a read-only copy of each
+ *   question as you see it (in this browser only) and shows those copies
+ *   above the current question. The copies are deleted once the quiz is
+ *   submitted, or after 7 days.
  * - Only Classic Quizzes are supported. New Quizzes run inside a separate
  *   app, so this script never loads there.
  */
@@ -27,17 +30,25 @@
 (function () {
   'use strict';
 
-  const path = location.pathname.match(/\/courses\/(\d+)\/quizzes\/(\d+)\/take/);
+  const path = location.pathname.match(/\/courses\/(\d+)\/quizzes\/(\d+)(\/[^?#]*)?$/);
   if (!path) return;
   const courseId = path[1];
   const quizId = path[2];
+  const rest = path[3] || '';
+  const isTakePage = /^\/take(\/|$)/.test(rest);
+  // The quiz's main page and its results/history page are where Canvas lands after a submit.
+  const isQuizPage = rest === '' || rest === '/' || /^\/history\/?$/.test(rest);
   const PREF_KEY = `cq1p:pref:${location.host}:${courseId}:${quizId}`;
+  const SEEN_KEY = `cq1p:seen:${location.host}:${courseId}:${quizId}`;
+  const SEEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
   // ---------- small helpers ----------
 
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
+    remove(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
+    keys() { try { return Object.keys(localStorage); } catch (e) { return []; } },
   };
 
   function esc(s) {
@@ -139,6 +150,15 @@
   .cq1p-match td{padding:6px 4px;border-bottom:1px solid #eee;vertical-align:middle}
   .cq1p-extra-blanks{margin-top:8px;display:grid;gap:6px}
   .cq1p-hidden{display:none !important}
+  .cq1p-earlier{border:1px solid #c7cdd1;border-radius:8px;margin:0 0 16px;background:#fafafa}
+  .cq1p-earlier > summary{cursor:pointer;padding:10px 12px;font-weight:700;font-size:14px}
+  .cq1p-earlier-list{padding:0 12px 4px}
+  .cq1p-readonly{background:#fff;opacity:.92}
+  .cq1p-readonly .cq1p-body *{cursor:default}
+  .cq1p-readonly input,.cq1p-readonly select,.cq1p-readonly textarea{pointer-events:none}
+  .cq1p-readonly .cq1p-body .header{display:none}
+  .cq1p-picked{background:#e6f2ea;border-radius:4px;font-weight:600;box-shadow:inset 3px 0 0 #0b874b}
+  .cq1p-essay-copy{border:1px solid #e0e0e0;border-radius:4px;padding:8px;background:#fcfcfc}
   `;
 
   // ---------- question renderers ----------
@@ -627,6 +647,143 @@
     refreshSummary();
   }
 
+  // ---------- locked quizzes: read-only copies of earlier questions ----------
+
+  function readSeen() {
+    try { return JSON.parse(store.get(SEEN_KEY) || 'null'); } catch (e) { return null; }
+  }
+
+  function cleanupOldCopies() {
+    const now = Date.now();
+    store.keys().filter((k) => k.startsWith('cq1p:seen:')).forEach((k) => {
+      let data = null;
+      try { data = JSON.parse(store.get(k)); } catch (e) { /* broken entry */ }
+      if (!data || !data.updated || now - data.updated > SEEN_MAX_AGE) store.remove(k);
+    });
+  }
+
+  // Makes a frozen, read-only HTML copy of Canvas's question, with the
+  // answer you picked or typed filled in. Nothing in it can be submitted.
+  function snapshotQuestion(qEl) {
+    const clone = qEl.cloneNode(true);
+    const live = qEl.querySelectorAll('input, select, textarea');
+    const copies = clone.querySelectorAll('input, select, textarea');
+    live.forEach((src, i) => {
+      const dst = copies[i];
+      if (!dst) return;
+      const type = (src.getAttribute('type') || '').toLowerCase();
+      if (type === 'radio' || type === 'checkbox') {
+        if (src.checked) {
+          dst.setAttribute('checked', '');
+          // Disabled radios/checkboxes are faint, so highlight the picked answer too.
+          const row = dst.closest('.answer, label') || dst.parentElement;
+          if (row) row.classList.add('cq1p-picked');
+        } else {
+          dst.removeAttribute('checked');
+        }
+      } else if (src.tagName === 'SELECT') {
+        [...dst.options].forEach((o, j) => {
+          if (src.options[j] && src.options[j].selected) o.setAttribute('selected', ''); else o.removeAttribute('selected');
+        });
+      } else if (src.tagName === 'TEXTAREA') {
+        const editor = window.tinymce && src.id && window.tinymce.get(src.id);
+        const html = editor ? editor.getContent() : textToHtml(src.value);
+        dst.replaceWith(el('div', { class: 'cq1p-essay-copy user_content', html: html || '<em>(blank)</em>' }));
+      } else if (type !== 'hidden') {
+        dst.setAttribute('value', src.value);
+      }
+    });
+    clone.querySelectorAll('script, iframe, button, input[type="hidden"], .mce-tinymce, .tox, .flag_question').forEach((n) => n.remove());
+    [clone, ...clone.querySelectorAll('*')].forEach((n) => {
+      ['name', 'id', 'for', 'form', 'aria-describedby', 'aria-labelledby'].forEach((a) => n.removeAttribute(a));
+      [...n.attributes].forEach((a) => { if (/^on/i.test(a.name)) n.removeAttribute(a.name); });
+      if (/^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName)) {
+        n.setAttribute('disabled', '');
+        n.setAttribute('tabindex', '-1');
+      }
+    });
+    return clone.outerHTML;
+  }
+
+  function findCurrentQuestion(form) {
+    const candidates = form.querySelectorAll('.question[id^="question_"], [id^="question_"]');
+    for (const n of candidates) {
+      const m = n.id.match(/^question_(\d+)$/);
+      if (m) return { qEl: n, qid: m[1] };
+    }
+    return null;
+  }
+
+  function startLockedView(form, bar, attempt) {
+    const msg = bar.querySelector('.cq1p-msg');
+    const current = findCurrentQuestion(form);
+    let data = readSeen();
+    if (!data || String(data.attempt) !== String(attempt)) data = { attempt: String(attempt), items: {} };
+
+    // Earlier questions = everything saved except the one on screen now.
+    const earlier = Object.entries(data.items)
+      .filter(([qid]) => !current || qid !== current.qid)
+      .sort((a, b) => a[1].seq - b[1].seq);
+
+    msg.textContent = earlier.length
+      ? 'This quiz locks answered questions. Earlier questions are shown read-only below.'
+      : 'This quiz locks answered questions. Earlier questions will show here read-only as you go.';
+
+    if (earlier.length) {
+      const list = el('div', { class: 'cq1p-earlier-list' });
+      earlier.forEach(([, item]) => {
+        list.appendChild(el('div', { class: 'cq1p-card cq1p-readonly' }, [
+          el('div', { class: 'cq1p-card-head' }, [
+            el('b', { text: item.label || 'Earlier question' }),
+            el('span', { class: 'cq1p-status', text: 'Locked · read-only' }),
+          ]),
+          el('div', { class: 'cq1p-body', html: item.html }),
+        ]));
+      });
+      const box = el('details', { class: 'cq1p-earlier', open: true }, [
+        el('summary', { text: `Earlier questions (${earlier.length})` }),
+        list,
+      ]);
+      bar.after(box);
+    }
+
+    if (!current) return;
+
+    // Keep the copy of the current question up to date, so it's ready
+    // to show read-only once you move on.
+    const labelEl = current.qEl.querySelector('.header .name, .question_name, .name');
+    const label = labelEl ? labelEl.textContent.trim() : '';
+    let timer = null;
+    const saveCurrent = () => {
+      clearTimeout(timer);
+      const latest = readSeen();
+      const d = latest && String(latest.attempt) === String(attempt) ? latest : data;
+      const prev = d.items[current.qid];
+      const seq = prev ? prev.seq : Object.values(d.items).reduce((mx, it) => Math.max(mx, it.seq), 0) + 1;
+      d.items[current.qid] = { label, seq, html: snapshotQuestion(current.qEl) };
+      d.updated = Date.now();
+      store.set(SEEN_KEY, JSON.stringify(d));
+      data = d;
+    };
+    saveCurrent();
+    form.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(saveCurrent, 300); });
+    form.addEventListener('change', () => { clearTimeout(timer); timer = setTimeout(saveCurrent, 300); });
+    form.addEventListener('submit', saveCurrent, true);
+    form.addEventListener('click', (e) => { if (e.target.closest('button, input[type="submit"]')) saveCurrent(); }, true);
+    window.addEventListener('pagehide', saveCurrent);
+  }
+
+  // After a submit, Canvas sends you to the quiz's main page. If the attempt
+  // is finished, delete the saved copies for this quiz.
+  async function cleanupAfterSubmit() {
+    if (!store.get(SEEN_KEY)) return;
+    try {
+      const data = await api(`/api/v1/courses/${courseId}/quizzes/${quizId}/submission`);
+      const s = data && data.quiz_submissions && data.quiz_submissions[0];
+      if (!s || s.workflow_state !== 'untaken') store.remove(SEEN_KEY);
+    } catch (e) { /* try again next visit; old copies expire after 7 days anyway */ }
+  }
+
   function leavePage(url) {
     // Canvas warns before leaving a quiz page; skip that for our own navigation.
     window.onbeforeunload = null;
@@ -635,6 +792,9 @@
   }
 
   async function main() {
+    cleanupOldCopies();
+    if (isQuizPage) { cleanupAfterSubmit(); return; }
+    if (!isTakePage) return;
     const form = document.getElementById('submit_quiz_form');
     if (!form) return; // not on a page with quiz questions (e.g. access-code screen)
 
@@ -660,7 +820,9 @@
     }
 
     if (quiz.cant_go_back) {
-      msg.textContent = 'This quiz locks each question after you answer it, so the one-page view is off.';
+      // Answers stay locked; this only shows copies of questions you've already seen.
+      const attemptEl = document.querySelector('#submit_quiz_form input[name="attempt"], input[name="attempt"]');
+      startLockedView(form, bar, attemptEl ? attemptEl.value : '?');
       return;
     }
 
